@@ -79,14 +79,49 @@ abstract class ApiFormRequest extends FormRequest
         return $this->isMethod('post');
     }
 
-    protected function uniqueOuIgnore(string $table, string $column): string
-    {
+    /**
+     * Règle d'unicité qui ignore l'enregistrement courant lors d'une mise à jour.
+     *
+     * Les routes `apiResource` nomment leurs paramètres `{etudiant}`, `{filiere}`,
+     * etc. Il ne faut donc pas supposer que le paramètre s'appelle `id`.
+     */
+    protected function uniqueOuIgnore(
+        string $table,
+        string $column,
+        int|string|null $ignorer = null,
+        string $colonneIdentifiant = 'id'
+    ): string {
         $rule = 'unique:'.$table.','.$column;
 
-        if (! $this->estCreation()) {
-            $rule .= ','.$this->route('id').',id';
+        if ($this->estCreation()) {
+            return $rule;
+        }
+
+        $ignorer ??= $this->identifiantRoute();
+
+        if ($ignorer !== null) {
+            $rule .= ','.$ignorer.','.$colonneIdentifiant;
         }
 
         return $rule;
+    }
+
+    /** Identifiant de la ressource ciblée par la route, quel que soit son nom. */
+    protected function identifiantRoute(): int|string|null
+    {
+        $route = $this->route();
+
+        if ($route && method_exists($route, 'parameters')) {
+            foreach ($route->parameters() as $valeur) {
+                if ($valeur instanceof \Illuminate\Database\Eloquent\Model) {
+                    return $valeur->getKey();
+                }
+                if (is_scalar($valeur)) {
+                    return $valeur;
+                }
+            }
+        }
+
+        return $this->route('id');
     }
 }

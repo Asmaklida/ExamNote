@@ -72,6 +72,7 @@ class SessionDeliberationController extends Controller
             'filiere', 'semestre', 'anneeUniversitaire', 'membres',
             'deliberations.etudiant.user',
         ])->findOrFail($id);
+        $this->authorize('voirSession', $session);
 
         return ApiResponse::success([
             'session' => new SessionDeliberationResource($session),
@@ -82,6 +83,7 @@ class SessionDeliberationController extends Controller
     public function update(Request $request, int $id)
     {
         $session = SessionDeliberation::findOrFail($id);
+        $this->authorize('gererSession', $session);
         $donnees = app(SessionDeliberationRequest::class)->validated();
 
         if ($session->est_publiee) {
@@ -104,6 +106,7 @@ class SessionDeliberationController extends Controller
     public function destroy(int $id)
     {
         $session = SessionDeliberation::findOrFail($id);
+        $this->authorize('gererSession', $session);
 
         if ($session->est_publiee || $session->deliberations()->whereNotNull('validated_at')->exists()) {
             throw ValidationException::withMessages([
@@ -119,6 +122,7 @@ class SessionDeliberationController extends Controller
     public function preparer(int $id)
     {
         $session = SessionDeliberation::findOrFail($id);
+        $this->authorize('gererSession', $session);
         $count = $this->deliberations->preparerSession($session);
 
         return ApiResponse::success(['count' => $count], $count.' résultat(s) préparé(s).');
@@ -127,6 +131,7 @@ class SessionDeliberationController extends Controller
     public function valider(int $id, Request $request)
     {
         $session = SessionDeliberation::findOrFail($id);
+        $this->authorize('gererSession', $session);
         $count = $this->deliberations->validerTous($session, $request->user());
 
         return ApiResponse::success(['count' => $count], $count.' décision(s) validée(s).');
@@ -148,13 +153,17 @@ class SessionDeliberationController extends Controller
     public function resultats(Request $request, int $id)
     {
         $session = SessionDeliberation::with(['filiere', 'semestre', 'anneeUniversitaire'])->findOrFail($id);
+        $this->authorize('voirSession', $session);
         $query = $session->deliberations()->with('etudiant.user');
 
         if ($request->filled('decision')) {
             $query->where('decision_finale', $request->string('decision'));
         }
         if ($request->boolean('incomplets')) {
-            $query->whereNull('moyenne_generale');
+            // Résultat incomplet : moyenne non calculable ou décision non finalisée.
+            $query->where(function ($q) {
+                $q->whereNull('moyenne_generale')->orWhereNull('decision_finale');
+            });
         }
 
         $recherche = trim((string) $request->query('q', ''));
@@ -168,9 +177,12 @@ class SessionDeliberationController extends Controller
             });
         }
 
+        $triAutorises = ['moyenne_generale', 'decision_finale', 'validated_at', 'id'];
         $tri = (string) $request->query('tri', 'moyenne_generale');
-        $query->orderBy($tri === 'moyenne_generale' ? 'moyenne_generale' : 'id',
-            $request->query('ordre', 'desc') === 'asc' ? 'asc' : 'desc');
+        if (! in_array($tri, $triAutorises, true)) {
+            $tri = 'moyenne_generale';
+        }
+        $query->orderBy($tri, $request->query('ordre', 'desc') === 'asc' ? 'asc' : 'desc');
 
         return ApiResponse::paginate($query->paginate((int) $request->query('per_page', 50)), DeliberationResource::class);
     }

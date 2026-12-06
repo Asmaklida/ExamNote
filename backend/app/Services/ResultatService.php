@@ -3,8 +3,10 @@
 namespace App\Services;
 
 use App\Models\AnneeUniversitaire;
+use App\Models\Deliberation;
 use App\Models\Etudiant;
 use App\Models\Filiere;
+use App\Models\Inscription;
 use App\Models\Note;
 use App\Models\Semestre;
 use App\Models\SessionDeliberation;
@@ -79,6 +81,22 @@ class ResultatService
         }
 
         $deliberation = $session->deliberations()->where('etudiant_id', $etudiant->id)->first();
+        $snapshot = $deliberation?->resultat_snapshot;
+
+        // Un résultat publié est un historique figé : on lit le snapshot enregistré
+        // à la préparation/publication et jamais un recalcul des notes actuelles.
+        $donnees = $snapshot !== null
+            ? $this->donneesDepuisSnapshot($etudiant, $inscription, $deliberation, $snapshot)
+            : $this->calculerDonneesEtudiant(
+                $etudiant,
+                $inscription->filiere,
+                $inscription->semestre,
+                $inscription->anneeUniversitaire
+            );
+
+        $decisionFinale = $snapshot['decision_publiee']
+            ?? $snapshot['decision_finale']
+            ?? $deliberation?->decision_finale;
 
         return [
             'disponible' => true,
@@ -88,15 +106,45 @@ class ResultatService
                 'semestre' => $inscription->semestre->nom,
                 'annee_universitaire' => $inscription->anneeUniversitaire->libelle,
             ],
-            'donnees' => $this->calculerDonneesEtudiant(
-                $etudiant,
-                $inscription->filiere,
-                $inscription->semestre,
-                $inscription->anneeUniversitaire
-            ),
-            'decision_finale' => $deliberation?->decision_finale,
-            'mention' => $this->calcul->mention($deliberation?->moyenne_generale),
+            'donnees' => $donnees,
+            'decision_finale' => $decisionFinale,
+            'mention' => $snapshot['mention'] ?? $donnees['mention'],
             'observation' => $deliberation?->observation,
+        ];
+    }
+
+    /**
+     * Reconstruit les données visibles à partir du snapshot figé, en y ajoutant
+     * uniquement les informations d'identité et d'inscription (non calculées).
+     */
+    private function donneesDepuisSnapshot(
+        Etudiant $etudiant,
+        Inscription $inscription,
+        ?Deliberation $deliberation,
+        array $snapshot
+    ): array {
+        $modules = $snapshot['modules'] ?? [];
+        $moyenneGenerale = $snapshot['moyenne_generale'] ?? null;
+
+        return [
+            'etudiant_id' => $etudiant->id,
+            'matricule' => $etudiant->matricule,
+            'nom' => $etudiant->user?->nom ?? '',
+            'prenom' => $etudiant->user?->prenom ?? '',
+            'filiere' => $inscription->filiere->nom,
+            'semestre' => $inscription->semestre->nom,
+            'annee_universitaire' => $inscription->anneeUniversitaire->libelle,
+            'modules' => $modules,
+            'module_valides' => collect($modules)->filter(function ($module) {
+                $moyenne = $module['moyenne_brute'] ?? $module['moyenne'] ?? null;
+
+                return ($module['complet'] ?? false) && $moyenne !== null && $moyenne >= 10;
+            })->count(),
+            'moyenne_generale' => $moyenneGenerale,
+            'moyenne_brute' => $deliberation?->moyenne_generale,
+            'mention' => $snapshot['mention'] ?? $this->calcul->mention($deliberation?->moyenne_generale),
+            'decision_proposee' => $snapshot['decision_proposee'] ?? $deliberation?->decision_proposee,
+            'complet' => $moyenneGenerale !== null,
         ];
     }
 

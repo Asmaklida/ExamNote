@@ -222,7 +222,8 @@ class DashboardController extends Controller
         return [
             'statistiques' => [
                 'etudiants_a_deliberer' => $deliberations->count(),
-                'resultats_incomplets' => $deliberations->where('moyenne_generale', null)->count(),
+                // Comparaison stricte : une moyenne de 0 est un résultat valide.
+                'resultats_incomplets' => $deliberations->filter(fn ($d) => $d->moyenne_generale === null)->count(),
                 'admis' => $deliberations->where('decision_proposee', 'admis')->count(),
                 'rattrapage' => $deliberations->where('decision_proposee', 'rattrapage')->count(),
                 'ajournes' => $deliberations->where('decision_proposee', 'ajourne')->count(),
@@ -258,17 +259,38 @@ class DashboardController extends Controller
 
         $examens = collect();
         if ($inscription) {
-            $examens = Examen::whereHas('affectation.module', function ($q) use ($inscription) {
-                $q->where('filiere_id', $inscription->filiere_id)
-                  ->where('semestre_id', $inscription->semestre_id);
-            })->where('statut', 'programme')
-              ->whereDate('date_examen', '>=', now()->toDateString())
-              ->with('affectation.module.filiere')
-              ->orderBy('date_examen')->limit(5)->get();
+            $examens = Examen::whereHas('affectation', fn ($q) => $q->where('annee_universitaire_id', $inscription->annee_universitaire_id))
+                ->whereHas('affectation.module', function ($q) use ($inscription) {
+                    $q->where('filiere_id', $inscription->filiere_id)
+                      ->where('semestre_id', $inscription->semestre_id);
+                })
+                ->where('statut', 'programme')
+                ->whereDate('date_examen', '>=', now()->toDateString())
+                ->with('affectation.module.filiere')
+                ->orderBy('date_examen')->limit(5)->get();
         }
 
-        $notes = $etudiant->notes()->with('examen.affectation.module')
-            ->where('statut', 'valide')->orderBy('updated_at', 'desc')->limit(5)->get();
+        // Tant que les résultats ne sont pas publiés, aucune note n'est exposée.
+        $notes = collect();
+        if (($resultat['disponible'] ?? false) && $inscription) {
+            $session = SessionDeliberation::where('filiere_id', $inscription->filiere_id)
+                ->where('semestre_id', $inscription->semestre_id)
+                ->where('annee_universitaire_id', $inscription->annee_universitaire_id)
+                ->whereNotNull('published_at')
+                ->latest('published_at')
+                ->first();
+
+            if ($session) {
+                $notes = $etudiant->notes()->with('examen.affectation.module')
+                    ->where('statut', 'valide')
+                    ->whereHas('examen.affectation', function ($q) use ($session) {
+                        $q->where('annee_universitaire_id', $session->annee_universitaire_id)
+                          ->whereHas('module', fn ($m) => $m->where('filiere_id', $session->filiere_id)
+                            ->where('semestre_id', $session->semestre_id));
+                    })
+                    ->orderBy('updated_at', 'desc')->limit(5)->get();
+            }
+        }
 
         return [
             'resultat' => $resultat,

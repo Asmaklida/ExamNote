@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Etudiant;
+
 class EtudiantRequest extends ApiFormRequest
 {
     public function rules(): array
@@ -22,8 +24,25 @@ class EtudiantRequest extends ApiFormRequest
                 'matricule' => ['required', 'string', 'max:30', $this->uniqueOuIgnore('etudiants', 'matricule')],
                 'password' => ['nullable', 'string', 'min:8'],
             ]);
+        } else {
+            // L'e-mail appartient à la table users : on ignore l'utilisateur lié,
+            // tandis que le matricule appartient à la table etudiants.
+            $etudiant = $this->etudiantCourant();
+
+            $regles = array_merge($regles, [
+                'email' => ['sometimes', 'required', 'email', 'max:255', $this->uniqueOuIgnore('users', 'email', $etudiant?->user_id ?? 0)],
+                'matricule' => ['sometimes', 'required', 'string', 'max:30', $this->uniqueOuIgnore('etudiants', 'matricule', $etudiant?->id ?? 0)],
+                'password' => ['nullable', 'string', 'min:8'],
+            ]);
         }
 
         return $regles;
+    }
+
+    private function etudiantCourant(): ?Etudiant
+    {
+        $valeur = $this->route('etudiant');
+
+        return $valeur instanceof Etudiant ? $valeur : Etudiant::find($valeur);
     }
 }

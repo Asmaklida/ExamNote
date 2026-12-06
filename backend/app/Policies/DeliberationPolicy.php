@@ -31,6 +31,18 @@ class DeliberationPolicy
         return $user->estAdministrateur() || $this->estMembreDuJury($user, $session);
     }
 
+    /** Consultation d'une session : un jury ne voit que ses propres sessions. */
+    public function voirSession(User $user, SessionDeliberation $session): bool
+    {
+        return $user->estAdministrateur() || $this->estMembreDuJury($user, $session);
+    }
+
+    /** Préparation, validation et suppression : réservées aux membres de la session. */
+    public function gererSession(User $user, SessionDeliberation $session): bool
+    {
+        return $user->estAdministrateur() || $this->estMembreDuJury($user, $session);
+    }
+
     private function estMembreDuJury(User $user, ?SessionDeliberation $session): bool
     {
         if (! $user->estJury() || ! $session) {

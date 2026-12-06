@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Enseignant;
+
 class EnseignantRequest extends ApiFormRequest
 {
     public function rules(): array
@@ -9,6 +11,7 @@ class EnseignantRequest extends ApiFormRequest
         $regles = [
             'specialite' => ['nullable', 'string', 'max:150'],
             'telephone' => ['nullable', 'string', 'max:30'],
+            'password' => ['nullable', 'string', 'min:8'],
         ];
 
         if ($this->estCreation()) {
@@ -16,10 +19,24 @@ class EnseignantRequest extends ApiFormRequest
                 'nom' => ['required', 'string', 'max:100'],
                 'prenom' => ['required', 'string', 'max:100'],
                 'email' => ['required', 'email', 'max:255', $this->uniqueOuIgnore('users', 'email')],
-                'password' => ['nullable', 'string', 'min:8'],
+            ]);
+        } else {
+            $enseignant = $this->enseignantCourant();
+
+            $regles = array_merge($regles, [
+                'nom' => ['sometimes', 'required', 'string', 'max:100'],
+                'prenom' => ['sometimes', 'required', 'string', 'max:100'],
+                'email' => ['sometimes', 'required', 'email', 'max:255', $this->uniqueOuIgnore('users', 'email', $enseignant?->user_id ?? 0)],
             ]);
         }
 
         return $regles;
+    }
+
+    private function enseignantCourant(): ?Enseignant
+    {
+        $valeur = $this->route('enseignant');
+
+        return $valeur instanceof Enseignant ? $valeur : Enseignant::find($valeur);
     }
 }

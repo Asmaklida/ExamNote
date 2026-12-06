@@ -47,16 +47,51 @@ class ExamenController extends Controller
             'affectation.module.semestre',
         ])->withCount('notes');
 
-        if ($user->estEnseignant() && $user->enseignant) {
-            $query->whereHas('affectation', fn ($q) => $q->where('enseignant_id', $user->enseignant->id));
-        } elseif ($user->estEtudiant() && $user->etudiant) {
-            $inscriptionIds = $user->etudiant->inscriptions->pluck('id');
-            $filiereIds = $user->etudiant->inscriptions->pluck('filiere_id')->unique();
-            $semestreIds = $user->etudiant->inscriptions->pluck('semestre_id')->unique();
-            $query->whereHas('affectation.module', function ($q) use ($filiereIds, $semestreIds) {
-                $q->whereIn('filiere_id', $filiereIds)->whereIn('semestre_id', $semestreIds);
-            });
-            unset($inscriptionIds);
+        if ($user->estEnseignant()) {
+            if ($user->enseignant) {
+                $query->whereHas('affectation', fn ($q) => $q->where('enseignant_id', $user->enseignant->id));
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif ($user->estEtudiant()) {
+            $inscriptions = $user->etudiant?->inscriptions ?? collect();
+
+            if ($inscriptions->isEmpty()) {
+                $query->whereRaw('1 = 0');
+            } else {
+                // Chaque inscription lie une filière, un semestre ET une année :
+                // on évite le produit cartésien filières × semestres.
+                $query->whereHas('affectation', function ($q) use ($inscriptions) {
+                    $q->where(function ($sous) use ($inscriptions) {
+                        foreach ($inscriptions as $inscription) {
+                            $sous->orWhere(function ($scope) use ($inscription) {
+                                $scope->where('annee_universitaire_id', $inscription->annee_universitaire_id)
+                                    ->whereHas('module', fn ($m) => $m->where('filiere_id', $inscription->filiere_id)
+                                        ->where('semestre_id', $inscription->semestre_id));
+                            });
+                        }
+                    });
+                });
+            }
+        } elseif ($user->estJury()) {
+            $sessions = $user->sessionsJury()->get();
+
+            if ($sessions->isEmpty()) {
+                $query->whereRaw('1 = 0');
+            } else {
+                // Le jury ne consulte que les examens relevant de ses sessions.
+                $query->whereHas('affectation', function ($q) use ($sessions) {
+                    $q->where(function ($sous) use ($sessions) {
+                        foreach ($sessions as $session) {
+                            $sous->orWhere(function ($scope) use ($session) {
+                                $scope->where('annee_universitaire_id', $session->annee_universitaire_id)
+                                    ->whereHas('module', fn ($m) => $m->where('filiere_id', $session->filiere_id)
+                                        ->where('semestre_id', $session->semestre_id));
+                            });
+                        }
+                    });
+                });
+            }
         }
 
         if ($request->filled('module_id')) {
@@ -103,11 +138,29 @@ class ExamenController extends Controller
         );
     }
 
-    public function show(int $id)
+    public function show(Request $request, int $id)
     {
-        return ApiResponse::success(
-            new ExamenResource(Examen::with('affectation.module.filiere', 'affectation.enseignant.user')->findOrFail($id))
-        );
+        $examen = Examen::with('affectation.module.filiere', 'affectation.enseignant.user')->findOrFail($id);
+        $user = $request->user();
+
+        if ($user->estEtudiant()) {
+            $affectation = $examen->affectation;
+            $autorise = $user->etudiant && $user->etudiant->inscriptions->contains(
+                fn ($inscription) => $inscription->annee_universitaire_id === $affectation->annee_universitaire_id
+                    && $inscription->filiere_id === $affectation->module->filiere_id
+                    && $inscription->semestre_id === $affectation->module->semestre_id
+            );
+
+            if (! $autorise) {
+                abort(403, 'Cet examen ne concerne pas votre inscription.');
+            }
+        } elseif ($user->estEnseignant() && $examen->affectation->enseignant_id !== $user->enseignant?->id) {
+            abort(403, 'Vous n’êtes pas autorisé à consulter cet examen.');
+        } elseif ($user->estJury() && ! $this->juryCouvreExamen($user, $examen)) {
+            abort(403, 'Cet examen ne relève pas de vos sessions de délibération.');
+        }
+
+        return ApiResponse::success(new ExamenResource($examen));
     }
 
     public function update(Request $request, int $id)
@@ -131,6 +184,22 @@ class ExamenController extends Controller
         return ApiResponse::success(null, 'Examen supprimé avec succès.');
     }
 
+    /** Vérifie qu'un examen relève des sessions de délibération d'un jury. */
+    private function juryCouvreExamen($user, Examen $examen): bool
+    {
+        $affectation = $examen->affectation;
+
+        if (! $affectation || ! $affectation->module) {
+            return false;
+        }
+
+        return $user->sessionsJury()
+            ->where('annee_universitaire_id', $affectation->annee_universitaire_id)
+            ->where('filiere_id', $affectation->module->filiere_id)
+            ->where('semestre_id', $affectation->module->semestre_id)
+            ->exists();
+    }
+
     /** Étudiants éligibles à la saisie de notes pour un examen. */
     public function etudiants(Request $request, int $id)
     {
@@ -142,6 +211,10 @@ class ExamenController extends Controller
             throw ValidationException::withMessages([
                 'examen' => 'Vous n’êtes pas autorisé à saisir les notes de cet examen.',
             ]);
+        }
+
+        if ($user->estJury() && ! $this->juryCouvreExamen($user, $examen)) {
+            abort(403, 'Cet examen ne relève pas de vos sessions de délibération.');
         }
 
         $module = $examen->affectation->module;

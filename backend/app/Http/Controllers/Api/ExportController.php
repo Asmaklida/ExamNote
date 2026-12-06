@@ -54,6 +54,7 @@ class ExportController extends Controller
             'filiere', 'semestre', 'anneeUniversitaire',
             'membres', 'deliberations.etudiant.user',
         ])->findOrFail($sessionId);
+        $this->authorize('voirSession', $session);
 
         $format = strtolower((string) $request->query('format', 'pdf'));
 

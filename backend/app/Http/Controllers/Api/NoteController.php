@@ -33,14 +33,35 @@ class NoteController extends Controller
             'examen.affectation.enseignant.user',
         ]);
 
-        if ($user->estEnseignant() && $user->enseignant) {
-            $query->whereHas('examen.affectation', fn ($q) => $q->where('enseignant_id', $user->enseignant->id));
-        } elseif ($user->estEtudiant() && $user->etudiant) {
-            $publiee = SessionDeliberation::whereHas('deliberations', fn ($q) => $q->where('etudiant_id', $user->etudiant->id))
-                ->whereNotNull('published_at')->exists();
-            $query->where('etudiant_id', $user->etudiant->id)
-                  ->where('statut', 'valide')
-                  ->when(! $publiee, fn ($q) => $q->whereRaw('1 = 0'));
+        if ($user->estEnseignant()) {
+            if ($user->enseignant) {
+                $query->whereHas('examen.affectation', fn ($q) => $q->where('enseignant_id', $user->enseignant->id));
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif ($user->estEtudiant()) {
+            $etudiant = $user->etudiant;
+
+            if (! $etudiant) {
+                $query->whereRaw('1 = 0');
+            } else {
+                // Un étudiant ne voit que ses notes validées rattachées à une
+                // session de délibération publiée de son inscription.
+                $sessions = SessionDeliberation::query()
+                    ->whereNotNull('published_at')
+                    ->whereHas('deliberations', fn ($q) => $q->where('etudiant_id', $etudiant->id))
+                    ->get();
+
+                $query->where('etudiant_id', $etudiant->id)->where('statut', 'valide');
+                $this->restreindreAuxSessions($query, $sessions);
+            }
+        } elseif ($user->estJury()) {
+            // Le jury ne consulte que les notes relevant de ses sessions.
+            $sessions = SessionDeliberation::query()
+                ->whereHas('membres', fn ($q) => $q->where('users.id', $user->id))
+                ->get();
+
+            $this->restreindreAuxSessions($query, $sessions);
         }
 
         if ($request->filled('examen_id')) {
@@ -217,6 +238,31 @@ class NoteController extends Controller
         });
 
         return ApiResponse::success(['count' => $count], $count.' note(s) validée(s) avec succès.');
+    }
+
+    /**
+     * Restreint les notes aux modules/années couverts par les sessions données.
+     * Sans session accessible, aucune note ne doit être retournée.
+     */
+    private function restreindreAuxSessions($query, $sessions): void
+    {
+        if ($sessions->isEmpty()) {
+            $query->whereRaw('1 = 0');
+
+            return;
+        }
+
+        $query->whereHas('examen.affectation', function ($q) use ($sessions) {
+            $q->where(function ($sous) use ($sessions) {
+                foreach ($sessions as $session) {
+                    $sous->orWhere(function ($scope) use ($session) {
+                        $scope->where('annee_universitaire_id', $session->annee_universitaire_id)
+                            ->whereHas('module', fn ($m) => $m->where('filiere_id', $session->filiere_id)
+                                ->where('semestre_id', $session->semestre_id));
+                    });
+                }
+            });
+        });
     }
 
     private function assertExamenModifiable($user, Examen $examen): void

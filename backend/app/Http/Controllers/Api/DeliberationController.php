@@ -85,6 +85,7 @@ class DeliberationController extends Controller
     public function rouvrir(int $id)
     {
         $deliberation = Deliberation::with('session')->findOrFail($id);
+        $this->authorize('modifier', $deliberation);
         $deliberation = $this->deliberations->rouvrir($deliberation);
 
         return ApiResponse::success(new DeliberationResource($deliberation), 'Décision rouverte pour modification.');

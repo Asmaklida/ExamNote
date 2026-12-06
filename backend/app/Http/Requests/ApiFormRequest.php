@@ -1,0 +1,92 @@
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+/** Base commune : messages de validation et libellés en français. */
+abstract class ApiFormRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return true; // L'autorisation est gérée par les middleware et policies.
+    }
+
+    public function messages(): array
+    {
+        return [
+            'required' => 'Le champ :attribute est obligatoire.',
+            'email' => 'L’adresse email :attribute n’est pas valide.',
+            'unique' => 'La valeur de :attribute est déjà utilisée.',
+            'exists' => 'La valeur sélectionnée pour :attribute n’est pas valide.',
+            'numeric' => 'Le champ :attribute doit être un nombre.',
+            'integer' => 'Le champ :attribute doit être un nombre entier.',
+            'date' => 'Le champ :attribute doit être une date valide.',
+            'date_format' => 'Le champ :attribute n’a pas le format attendu.',
+            'min' => 'Le champ :attribute doit contenir au moins :min caractères.',
+            'max' => 'Le champ :attribute ne peut pas dépasser :max caractères.',
+            'between' => 'Le champ :attribute doit être compris entre :min et :max.',
+            'confirmed' => 'La confirmation du champ :attribute ne correspond pas.',
+            'boolean' => 'Le champ :attribute doit être vrai ou faux.',
+            'in' => 'La valeur de :attribute n’est pas autorisée.',
+            'array' => 'Le champ :attribute doit être une liste.',
+            'after' => 'Le champ :attribute doit être postérieur à :date.',
+            'distinct' => 'Les valeurs de :attribute doivent être uniques.',
+            'mimes' => 'Le fichier :attribute doit être au format :values.',
+        ];
+    }
+
+    public function attributes(): array
+    {
+        return [
+            'nom' => 'nom',
+            'prenom' => 'prénom',
+            'email' => 'adresse email',
+            'password' => 'mot de passe',
+            'matricule' => 'matricule',
+            'date_naissance' => 'date de naissance',
+            'telephone' => 'téléphone',
+            'specialite' => 'spécialité',
+            'role' => 'rôle',
+            'code' => 'code',
+            'description' => 'description',
+            'coefficient' => 'coefficient',
+            'filiere_id' => 'filière',
+            'semestre_id' => 'semestre',
+            'annee_universitaire_id' => 'année universitaire',
+            'module_id' => 'module',
+            'enseignant_id' => 'enseignant',
+            'affectation_id' => 'affectation',
+            'date_examen' => 'date de l’examen',
+            'heure_debut' => 'heure de début',
+            'duree' => 'durée',
+            'salle' => 'salle',
+            'type' => 'type',
+            'session' => 'session',
+            'statut' => 'statut',
+            'valeur' => 'note',
+            'absence' => 'absence',
+            'commentaire' => 'commentaire',
+            'date_deliberation' => 'date de délibération',
+            'decision_finale' => 'décision finale',
+            'justification' => 'justification',
+            'notes' => 'notes',
+        ];
+    }
+
+    protected function estCreation(): bool
+    {
+        return $this->isMethod('post');
+    }
+
+    protected function uniqueOuIgnore(string $table, string $column): string
+    {
+        $rule = 'unique:'.$table.','.$column;
+
+        if (! $this->estCreation()) {
+            $rule .= ','.$this->route('id').',id';
+        }
+
+        return $rule;
+    }
+}

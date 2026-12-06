@@ -1,0 +1,64 @@
+# Guide utilisateur — ExamNote
+
+## 1. Connexion
+
+1. Ouvrez `http://localhost:5173`.
+2. Saisissez votre e-mail et votre mot de passe.
+3. Vous êtes redirigé automatiquement vers le tableau de bord de votre rôle.
+4. Le menu latéral s’adapte à vos droits. En cas de tentative d’accès à une page interdite, la page **403** s’affiche.
+
+Le lien **Mon profil** permet de modifier vos coordonnées et votre mot de passe. **Déconnexion** supprime le token d’accès.
+
+## 2. Administrateur
+
+### 2.1 Paramétrage académique
+
+- **Étudiants, Enseignants, Jurys, Utilisateurs** : création, recherche, modification, activation/désactivation et suppression sûre. Un compte désactivé ne peut plus se connecter ; son profil est conservé.
+- **Filières, Semestres, Années universitaires, Modules, Affectations** : référentiels utilisés par tous les autres écrans. Une filière possédant des modules ne peut pas être supprimée.
+- **Examens** : planning, type (devoir, examen, rattrapage), session, coefficient, salle et statut.
+
+### 2.2 Suivi et résultats
+
+- **Suivi des notes** : progression de la validation par examen et nombre de notes manquantes.
+- **Sessions de délibération** : création d’une session, préparation, validation en lot et publication. Le bouton œil affiche les décisions détaillées.
+- **Résultats** : filtres par étudiant, filière, session et décision ; téléchargement du relevé individuel.
+- **Rapports** n’est pas dans le menu admin, mais les exports sont disponibles depuis les pages Résultats et Sessions.
+
+## 3. Enseignant
+
+1. **Mes modules** affiche les modules qui vous sont affectés pour l’année active.
+2. **Mes examens** liste les examens associés ; le bouton crayon ouvre directement la saisie.
+3. **Saisie des notes** :
+   - sélectionnez un examen ;
+   - saisissez une note entre 0 et 20, ou cochez **Absence** ;
+   - ajoutez éventuellement un commentaire ;
+   - cliquez sur **Brouillon** pour enregistrer sans figer, puis sur **Valider** une fois toutes les lignes renseignées.
+   - Les notes validées apparaissent en vert et ne sont plus modifiables par l’enseignant.
+4. **Historique des notes** permet de retrouver les notes saisies et leur état.
+5. **Statistiques** affiche la moyenne par module et la progression de la saisie, calculées à partir de la base.
+
+## 4. Jury
+
+1. **Sessions** : consultez les sessions auxquelles vous êtes rattaché ou créez-en une nouvelle avec ses membres.
+2. **Préparation** : choisissez une session puis cliquez sur **Préparer / recalculer**. Les propositions sont recalculées à partir des seules notes validées ; les résultats incomplets sont signalés.
+3. **Consultation des résultats** : filtrez par décision ou par session.
+4. **Validation des décisions** :
+   - modifiez une décision finale avec le bouton crayon ; une **justification est obligatoire** dès que la décision diffère de la proposition ;
+   - validez les décisions une par une ou avec **Valider tout** ; les résultats incomplets sont ignorés.
+5. **Publication** : publiez une session dont toutes les décisions sont validées. Après publication, la session est figée.
+6. **Rapports** : sélectionnez une session ou un étudiant, puis téléchargez le PDF ou l’Excel correspondant.
+
+## 5. Étudiant
+
+1. **Mes examens** : emploi du temps des examens de votre filière et de votre semestre.
+2. **Mes notes** : notes validées après publication des résultats. Une absence est affichée comme telle, pas comme un zéro.
+3. **Mes résultats** : moyenne générale pondérée, mention, modules validés et décision du jury, avec graphiques de performance.
+4. **Relevé de notes** : aperçu du document officiel et téléchargement PDF ou Excel.
+
+Si le jury n’a pas encore publié les résultats, un message **Résultats non disponibles** s’affiche à la place des chiffres.
+
+## 6. Bon à savoir
+
+- Les graphiques et statistiques ne contiennent aucune donnée de démonstration câblée : ils proviennent de l’API.
+- Les documents exportés portent les données présentes en base au moment du téléchargement.
+- Une erreur réseau ou de permission s’affiche dans une notification en français ; en cas de session expirée, vous êtes renvoyé vers la connexion.

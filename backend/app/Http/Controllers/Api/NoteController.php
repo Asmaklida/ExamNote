@@ -1,0 +1,232 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\NoteUpdateRequest;
+use App\Http\Requests\NotesRequest;
+use App\Http\Resources\NoteResource;
+use App\Models\Examen;
+use App\Models\Note;
+use App\Models\SessionDeliberation;
+use App\Services\DeliberationService;
+use App\Services\ResultatService;
+use App\Support\ApiResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+class NoteController extends Controller
+{
+    public function __construct(
+        protected ResultatService $resultats,
+        protected DeliberationService $deliberations
+    ) {}
+
+    public function index(Request $request)
+    {
+        $user = $request->user();
+        $query = Note::with([
+            'etudiant.user',
+            'examen.affectation.module.filiere',
+            'examen.affectation.module.semestre',
+            'examen.affectation.enseignant.user',
+        ]);
+
+        if ($user->estEnseignant() && $user->enseignant) {
+            $query->whereHas('examen.affectation', fn ($q) => $q->where('enseignant_id', $user->enseignant->id));
+        } elseif ($user->estEtudiant() && $user->etudiant) {
+            $publiee = SessionDeliberation::whereHas('deliberations', fn ($q) => $q->where('etudiant_id', $user->etudiant->id))
+                ->whereNotNull('published_at')->exists();
+            $query->where('etudiant_id', $user->etudiant->id)
+                  ->where('statut', 'valide')
+                  ->when(! $publiee, fn ($q) => $q->whereRaw('1 = 0'));
+        }
+
+        if ($request->filled('examen_id')) {
+            $query->where('examen_id', $request->integer('examen_id'));
+        }
+        if ($request->filled('module_id')) {
+            $query->whereHas('examen.affectation', fn ($q) => $q->where('module_id', $request->integer('module_id')));
+        }
+        if ($request->filled('etudiant_id') && ! $user->estEtudiant()) {
+            $query->where('etudiant_id', $request->integer('etudiant_id'));
+        }
+        if ($request->filled('statut')) {
+            $query->where('statut', $request->string('statut'));
+        }
+        if ($request->filled('annee_universitaire_id')) {
+            $query->whereHas('examen.affectation', fn ($q) => $q->where('annee_universitaire_id', $request->integer('annee_universitaire_id')));
+        }
+
+        return ApiResponse::paginate(
+            $this->liste($request, $query, [], ['id', 'created_at', 'validated_at']),
+            NoteResource::class
+        );
+    }
+
+    /** Enregistrement en lot (brouillon ou validation). */
+    public function store(Request $request)
+    {
+        $donnees = app(NotesRequest::class)->validated();
+        $examen = Examen::with('affectation')->findOrFail($donnees['examen_id']);
+        $this->assertExamenModifiable($request->user(), $examen);
+
+        $validation = (bool) ($donnees['validation'] ?? false);
+        $modifiees = [];
+
+        DB::transaction(function () use ($donnees, $examen, $request, $validation, &$modifiees) {
+            foreach ($donnees['notes'] as $ligne) {
+                $existante = Note::where('examen_id', $examen->id)
+                    ->where('etudiant_id', $ligne['etudiant_id'])->first();
+
+                if ($existante?->statut === 'valide' && ! $request->user()->estAdministrateur()) {
+                    throw ValidationException::withMessages([
+                        'notes' => 'Certaines notes sont déjà validées et verrouillées. Demandez une réouverture à l’administrateur.',
+                    ]);
+                }
+
+                $valeur = $ligne['valeur'] ?? null;
+                $absence = (bool) ($ligne['absence'] ?? false);
+
+                if ($valeur === null && ! $absence && $validation) {
+                    throw ValidationException::withMessages([
+                        'notes' => 'Toutes les notes doivent être renseignées ou marquées absentes avant validation.',
+                    ]);
+                }
+
+                $note = Note::updateOrCreate(
+                    ['examen_id' => $examen->id, 'etudiant_id' => $ligne['etudiant_id']],
+                    [
+                        'valeur' => $absence ? null : $valeur,
+                        'absence' => $absence,
+                        'commentaire' => $ligne['commentaire'] ?? null,
+                        'statut' => $validation ? 'valide' : 'brouillon',
+                        'validated_at' => $validation ? now() : null,
+                        'validated_by' => $validation ? $request->user()->id : null,
+                        'saisie_par' => $request->user()->id,
+                    ]
+                );
+
+                if ($validation) {
+                    $this->resultats->recalculerApresNote($note, $this->deliberations);
+                }
+                $modifiees[] = $note->id;
+            }
+        });
+
+        return ApiResponse::success(
+            ['count' => count($modifiees)],
+            $validation ? 'Notes validées avec succès.' : 'Brouillon enregistré avec succès.'
+        );
+    }
+
+    public function show(int $id)
+    {
+        $note = Note::with(['etudiant.user', 'examen.affectation.module'])->findOrFail($id);
+        $this->authorize('voir', $note);
+
+        return ApiResponse::success(new NoteResource($note));
+    }
+
+    public function update(Request $request, int $id)
+    {
+        $note = Note::with('examen.affectation')->findOrFail($id);
+        $this->authorize('modifier', $note);
+        $donnees = app(NoteUpdateRequest::class)->validated();
+
+        $absence = (bool) ($donnees['absence'] ?? $note->absence);
+        $valeur = $donnees['valeur'] ?? ($absence ? null : $note->valeur);
+
+        if ($valeur === null && ! $absence) {
+            throw ValidationException::withMessages([
+                'valeur' => 'Renseignez une note entre 0 et 20 ou cochez l’absence.',
+            ]);
+        }
+
+        DB::transaction(function () use ($note, $donnees, $valeur, $absence, $request) {
+            $note->update([
+                'valeur' => $absence ? null : $valeur,
+                'absence' => $absence,
+                'commentaire' => $donnees['commentaire'] ?? $note->commentaire,
+                'saisie_par' => $request->user()->id,
+            ]);
+
+            if ($note->statut === 'valide') {
+                $this->resultats->recalculerApresNote($note, $this->deliberations);
+            }
+        });
+
+        return ApiResponse::success(new NoteResource($note->refresh()), 'Note mise à jour avec succès.');
+    }
+
+    public function destroy(int $id)
+    {
+        $note = Note::with('examen.affectation')->findOrFail($id);
+        $this->authorize('modifier', $note);
+
+        if ($note->statut === 'valide') {
+            throw ValidationException::withMessages([
+                'note' => 'Une note validée ne peut pas être supprimée.',
+            ]);
+        }
+
+        $note->delete();
+
+        return ApiResponse::success(null, 'Note supprimée avec succès.');
+    }
+
+    /** Validation d'un examen complet ou d'une sélection d'étudiants. */
+    public function valider(Request $request)
+    {
+        $donnees = $request->validate([
+            'examen_id' => ['required', 'exists:examens,id'],
+            'etudiant_ids' => ['sometimes', 'array'],
+            'etudiant_ids.*' => ['exists:etudiants,id'],
+        ], (new NotesRequest())->messages());
+
+        $examen = Examen::with('affectation')->findOrFail($donnees['examen_id']);
+        $this->assertExamenModifiable($request->user(), $examen);
+
+        $query = Note::where('examen_id', $examen->id)->where('statut', 'brouillon');
+        if (isset($donnees['etudiant_ids'])) {
+            $query->whereIn('etudiant_id', $donnees['etudiant_ids']);
+        }
+        $notes = $query->get();
+
+        if ($notes->isEmpty()) {
+            throw ValidationException::withMessages(['notes' => 'Aucune note brouillon à valider.']);
+        }
+        if ($notes->contains(fn ($note) => ! $note->absence && $note->valeur === null)) {
+            throw ValidationException::withMessages([
+                'notes' => 'Certaines notes sont manquantes : renseignez-les ou marquez l’absence avant validation.',
+            ]);
+        }
+
+        $count = 0;
+        DB::transaction(function () use ($notes, $request, &$count) {
+            foreach ($notes as $note) {
+                $note->update([
+                    'statut' => 'valide',
+                    'validated_at' => now(),
+                    'validated_by' => $request->user()->id,
+                ]);
+                $this->resultats->recalculerApresNote($note, $this->deliberations);
+                $count++;
+            }
+        });
+
+        return ApiResponse::success(['count' => $count], $count.' note(s) validée(s) avec succès.');
+    }
+
+    private function assertExamenModifiable($user, Examen $examen): void
+    {
+        if (! $user->estAdministrateur()
+            && ! ($user->estEnseignant()
+                && $user->enseignant?->id === $examen->affectation->enseignant_id)) {
+            throw ValidationException::withMessages([
+                'examen' => 'Vous n’êtes pas autorisé à modifier les notes de cet examen.',
+            ]);
+        }
+    }
+}

@@ -1,0 +1,108 @@
+# Règles académiques et calculs — ExamNote
+
+Toutes les règles sont implémentées **côté backend** et centralisées dans `backend/config/academique.php` pour éviter que le frontend ne recalcule des résultats contradictoires. Trois services se partagent les responsabilités :
+
+| Service | Responsabilité |
+| --- | --- |
+| `CalculMoyenneService` | Moyennes pondérées, mentions, décisions proposées, arrondis |
+| `DeliberationService` | Préparation, modification justifiée, validation, publication, snapshots |
+| `ResultatService` | Agrégation des données étudiant, visibilité après publication, recalcul |
+
+---
+
+## 1. Notes
+
+- Plage autorisée : **0 à 20**, avec deux décimales (`decimal(5,2)` en base).
+- Une note est soit en `brouillon`, soit `valide`. Seules les notes **validées** entrent dans les calculs.
+- Une absence est un enregistrement explicite : `absence = true` et `valeur = null`. Elle n’est **pas** confondue avec une note manquante.
+- Une absence validée compte **0/20** (`academique.notes.absence_compte_zero = true`) ; une note manquante, elle, rend le résultat incomplet.
+- Un enseignant peut valider une note ; la validation verrouille la note pour l’enseignant (une réouverture administrative est possible avant publication).
+- Un commentaire libre peut accompagner chaque note.
+
+## 2. Moyennes
+
+### 2.1 Par module
+
+`moyenneModule()` calcule une **moyenne pondérée** par les coefficients des examens :
+
+```
+moyenne module = Σ(note × coefficient examen) / Σ(coefficient examen)
+```
+
+- Seuls les examens `termine`, `archive` ou dont la date est passée sont exigés. Un examen simplement `programme` ne rend pas le résultat incomplet.
+- Si une note exigée manque ou n’est pas validée, la fonction renvoie `null` : le module est incomplet.
+- Les examens sont regroupés par **type**. Pour chaque type, la politique de rattrapage détermine quelle session est prise en compte.
+
+### 2.2 Par semestre
+
+`moyenneSemestre()` pondère les moyennes de modules par le **coefficient du module** :
+
+```
+moyenne générale = Σ(moyenne module × coefficient module) / Σ(coefficient module)
+```
+
+Si un seul module est incomplet, la moyenne générale vaut `null` — **jamais zéro**. L’affichage remplace alors la valeur par `—` et la décision est `incomplet`.
+
+### 2.3 Arrondi
+
+Les moyennes affichées et stockées dans les snapshots sont arrondies à 2 décimales (`precision_affichage`). Les décisions sont calculées sur la valeur brute non arrondie afin d’éviter qu’un arrondi ne franchisse un seuil.
+
+## 3. Rattrapage et absence de double comptage
+
+`academique.rattrapage.remplace_note_normale = true` :
+
+- dès qu’un examen de rattrapage est **programmé** pour un type donné, la session normale de ce type est écartée ;
+- si le rattrapage a une note validée, c’est elle qui est utilisée ;
+- si le rattrapage est programmé mais non encore saisi, le résultat reste **incomplet** : on ne retombe pas sur l’ancienne note normale ;
+- la note de rattrapage **remplace** donc la note normale au lieu de s’y ajouter : aucun double comptage.
+
+## 4. Seuils, mentions et décisions
+
+| Règle | Seuil |
+| --- | ---: |
+| Admission | moyenne ≥ **10** |
+| Rattrapage | moyenne ≥ **8** |
+| Module obligatoire | moyenne module ≥ **5** |
+| Très bien | moyenne ≥ **16** |
+| Bien | moyenne ≥ **14** |
+| Assez bien | moyenne ≥ **12** |
+| Passable | moyenne ≥ **10** |
+| Aucune mention | moyenne < 10 ou incomplète |
+
+`decisionProposee()` applique les règles dans cet ordre :
+
+1. moyenne `null` → `incomplet` ;
+2. un module complet dont la moyenne est inférieure à 5 interdit l’admission : la décision devient `rattrapage` si la moyenne générale est ≥ 8, sinon `ajourne` ;
+3. sinon, seuils généraux 10 / 8 / 0.
+
+Exemple : moyenne générale 11,20 avec un module à 4,80 → **Rattrapage**, pas Admis.
+
+## 5. Délibérations
+
+1. **Préparation** : `preparerSession()` sélectionne les étudiants inscrits pour la filière, le semestre et l’année de la session, calcule leurs données, puis crée ou met à jour une délibération avec une proposition et un snapshot. La session passe de `brouillon` à `en_cours`.
+2. **Décision finale** : le jury reprend la proposition par défaut. Toute modification doit être accompagnée d’une **justification obligatoire** ; elle est conservée dans la délibération et dans le snapshot.
+3. **Validation** : une décision incomplète ou sans décision finale est refusée. La validation enregistre `validated_at`, `validated_by` et complète le snapshot avec `decision_finale`, `justification`, `valide_par` et `valide_le`. Les résultats incomplets sont ignorés par la validation en lot.
+4. **Publication** : refusée s’il reste une décision non validée. Elle figée chaque snapshot (`publie_le`, `decision_publiee`), pose `statut = publie`, `published_at` et `publie_par`.
+
+## 6. Historique figé
+
+- Une session publiée ne peut plus être préparée, recalculée, modifiée ou publiée à nouveau : `assertSessionModifiable()` et `assertModifiable()` renvoient une erreur de validation en français.
+- Seul l’administrateur peut rouvrir une décision **validée mais non publiée** (`POST /deliberations/{id}/rouvrir`). Une décision publiée ne peut jamais être rouverte.
+- Le champ JSON `resultat_snapshot` conserve les moyennes, modules, mentions et décisions au moment du calcul puis de la validation/publication : les documents exportés et l’historique ne dépendent pas d’un recalcul ultérieur.
+- Après modification d’une note validée, `ResultatService::recalculerApresNote()` relance la préparation des sessions **non publiées** concernées ; les sessions publiées restent intactes.
+
+## 7. Visibilité étudiant
+
+`resultatPourEtudiant()` cherche la dernière session **publiée** correspondant à l’inscription de l’étudiant. Sans session publiée, la réponse indique `disponible: false` et un message, sans exposer de moyenne ni de décision. Aucun résultat d’un autre étudiant n’est accessible via cette route.
+
+## 8. Vérification automatisée
+
+`backend/tests/Unit/CalculMoyenneServiceTest.php` vérifie notamment :
+
+- les mentions aux seuils 16 / 14 / 12 / 10 ;
+- les décisions aux seuils 10 / 8 / 5 ;
+- le remplacement d’une note normale par une note de rattrapage validée ;
+- un résultat incomplet lorsqu’une note manque ;
+- une absence validée comptée 0 sans être confondue avec une note manquante.
+
+`backend/tests/Feature/DeliberationTest.php` couvre la préparation, la justification, la validation en lot, la publication et le gel d’une session publiée.
